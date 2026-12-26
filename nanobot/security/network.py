@@ -36,6 +36,9 @@ _BLOCKED_NETWORKS = [
 _URL_RE = re.compile(r"https?://[^\s\"'`;|<>]+", re.IGNORECASE)
 _URL_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _NUMERIC_IP_LABEL_RE = re.compile(r"^(?:0x[0-9a-f]+|[0-9]+)$")
+_PROXY_ORIGIN_RE = re.compile(
+    r"https?://(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])(?::[0-9]{1,5})?/?", re.IGNORECASE | re.ASCII
+)
 _allowed_networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
 
 
@@ -187,6 +190,11 @@ def _matches_no_proxy(url: httpx.URL, entry: str) -> bool:
     return True
 
 
+def _url_origin(url: httpx.URL) -> tuple[str, str, int]:
+    default_port = 443 if url.scheme == "https" else 80
+    return url.scheme, url.host, url.port if url.port is not None else default_port
+
+
 class ProxyRoutes:
     def __init__(self, shared_proxy: str | None = None) -> None:
         env = getproxies()
@@ -208,6 +216,22 @@ class ProxyRoutes:
         if not proxy or not target.host or any(_matches_no_proxy(target, rule) for rule in self.exclusions):
             return None
         return proxy
+
+    def proxy_endpoint(self, url: str) -> tuple[str, str, int] | None:
+        # Only a bare origin has the same meaning for every client that may run the command.
+        if not _PROXY_ORIGIN_RE.fullmatch(url):
+            return None
+        try:
+            target = _url_origin(httpx.URL(url))
+        except httpx.InvalidURL:
+            return None
+        for proxy in self._proxies.values():
+            try:
+                if _url_origin(httpx.URL(proxy)) == target:
+                    return target
+            except httpx.InvalidURL:
+                continue
+        return None
 
     def transport(self, direct: httpx.AsyncBaseTransport | None = None, **options: Any) -> httpx.AsyncBaseTransport:
         if direct is None:
@@ -350,6 +374,9 @@ def contains_internal_url(command: str, *, allow_loopback: bool = False) -> bool
     routes = ProxyRoutes()
     for m in _URL_RE.finditer(command):
         url = m.group(0)
+        endpoint = routes.proxy_endpoint(url)
+        if endpoint and (allow_loopback or not is_loopback_host(endpoint[1])):
+            continue
         ok, _ = validate_url_target(
             url, allow_loopback=allow_loopback, trust_remote_dns=routes.proxy_for(url) is not None
         )

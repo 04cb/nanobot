@@ -365,6 +365,35 @@ def test_contains_internal_url_delegates_proxied_hosts_to_the_proxy(monkeypatch)
         assert contains_internal_url(command)
 
 
+def test_contains_internal_url_allows_the_configured_proxy_address(monkeypatch) -> None:
+    command = "curl -x http://mihomo:7890 https://api.github.com/repos/HKUDS/nanobot"
+
+    with patch("nanobot.security.network.socket.getaddrinfo", _fake_resolve("mihomo", ["172.18.0.5"])):
+        assert contains_internal_url(command)
+
+        monkeypatch.setenv("HTTPS_PROXY", "http://mihomo:7890")
+        assert not contains_internal_url(command)
+        for other in ("curl http://mihomo:7890/configs", "curl http://mihomo:9090/configs"):
+            assert contains_internal_url(other), other
+
+    with patch("nanobot.security.network.socket.getaddrinfo", _dns_unavailable):
+        assert not contains_internal_url(command)
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
+    local = "curl -x http://127.0.0.1:7890 https://api.github.com/repos/HKUDS/nanobot"
+    with patch("nanobot.security.network.socket.getaddrinfo", _fake_resolve("127.0.0.1", ["127.0.0.1"])):
+        assert contains_internal_url(local)
+        assert not contains_internal_url(local, allow_loopback=True)
+
+    routes = ProxyRoutes()
+    assert routes.proxy_endpoint("http://127.0.0.1:7890/") == ("http", "127.0.0.1", 7890)
+    for other in ("http://user:pass@127.0.0.1:7890", "http://127.0.0.1:7890/configs", "http://127.0.0.1"):
+        assert routes.proxy_endpoint(other) is None, other
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example")
+    assert ProxyRoutes().proxy_endpoint("http://proxy.example:80") == ("http", "proxy.example", 80)
+    assert ProxyRoutes().proxy_endpoint("https://proxy.example") is None
+
+
 def test_ssrf_whitelist_cgnat_behavior() -> None:
     with patch("nanobot.security.network.socket.getaddrinfo", _fake_resolve("ts.local", ["100.100.1.1"])):
         ok, _ = validate_url_target("http://ts.local/api")

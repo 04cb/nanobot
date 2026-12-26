@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import os
 import shlex
@@ -80,6 +81,22 @@ def test_exec_allows_urls_routed_through_environment_proxies(monkeypatch):
         assert tool._guard_command(f"curl {url}", "/tmp") is None
         metadata = tool._guard_command("curl http://169.254.169.254/latest/meta-data/", "/tmp")
     assert "internal/private" in metadata
+
+    def docker_dns(hostname, port, family=0, type_=0):
+        try:
+            address = ipaddress.ip_address(hostname)
+        except ValueError:
+            raise socket.gaierror(f"cannot resolve {hostname}") from None
+        ip_family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
+        return [(ip_family, socket.SOCK_STREAM, 0, "", (str(address), 0))]
+
+    proxied = "curl -x http://mihomo:7890 "
+    with patch("nanobot.security.network.socket.getaddrinfo", docker_dns):
+        assert tool._guard_command(f"{proxied}{url}", "/tmp") is None
+        metadata = tool._guard_command(f"{proxied}http://169.254.169.254/latest/meta-data/", "/tmp")
+        controller = tool._guard_command("curl http://mihomo:9090/configs", "/tmp")
+    assert "internal/private" in metadata
+    assert "internal/private" in controller
 
 
 def test_exec_workspace_scope_network_access(tmp_path):
