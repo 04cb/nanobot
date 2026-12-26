@@ -79,6 +79,7 @@ class _FakeBot:
     def __init__(self) -> None:
         self.sent_messages: list[dict] = []
         self.sent_media: list[dict] = []
+        self.chat_actions: list[dict] = []
         self.menus = {}
         self.get_me_calls = 0
         self.shutdown_calls = 0
@@ -113,7 +114,7 @@ class _FakeBot:
         self.sent_media.append({"kind": "document", **kwargs})
 
     async def send_chat_action(self, **kwargs) -> None:
-        pass
+        self.chat_actions.append(kwargs)
 
     async def get_file(self, file_id: str):
         async def _fake_download(path) -> None:
@@ -1918,7 +1919,7 @@ async def test_group_policy_mention_and_open_routing() -> None:
             handled.append(kwargs)
 
         channel._handle_message = capture_handle
-        channel._start_typing = lambda _chat_id: None
+        channel._start_typing = lambda _chat_id, _thread_id=None: None
         return channel, handled
 
     channel, handled = make_recording_channel("mention")
@@ -1964,7 +1965,7 @@ async def test_on_message_location_formatting() -> None:
         handled.append(kwargs)
 
     channel._handle_message = capture_handle
-    channel._start_typing = lambda _chat_id: None
+    channel._start_typing = lambda _chat_id, _thread_id=None: None
 
     await channel._on_message(
         _make_telegram_update(location=SimpleNamespace(latitude=48.8566, longitude=2.3522)),
@@ -2034,7 +2035,7 @@ async def test_extract_reply_context_variants() -> None:
 @pytest.mark.asyncio
 async def test_telegram_reply_context_in_topic() -> None:
     channel = _make_channel(react_emoji="")
-    channel._start_typing = lambda _chat_id: None
+    channel._start_typing = lambda _chat_id, _thread_id=None: None
     chat = {"id": 123, "type": "private"}
     reply = {
         "message_id": 2, "date": 1, "chat": chat,
@@ -2081,6 +2082,42 @@ async def test_telegram_reply_context_in_topic() -> None:
         assert inbound.metadata["reply_to_message_id"] == source_id
         assert inbound.metadata["message_id"] == "10"
         assert inbound.metadata["message_thread_id"] == 42
+
+
+@pytest.mark.asyncio
+async def test_typing_indicator_targets_the_topic() -> None:
+    channel = _make_channel(react_emoji="")
+    bot = channel._app.bot
+    chat = {"id": 123, "type": "private", "is_forum": True}
+    user = {"id": 12345, "is_bot": False, "first_name": "Alice", "username": "alice"}
+    alice = SimpleNamespace(id=12345, username="alice", first_name="Alice")
+
+    topic_message = {
+        "message_id": 10, "message_thread_id": 42, "date": 2, "chat": chat, "from": user, "text": "hello",
+    }
+    await channel._on_message(telegram.Update.de_json({"update_id": 1, "message": topic_message}, None), None)
+    await asyncio.sleep(0)
+    assert bot.chat_actions == [{"chat_id": 123, "action": "typing", "message_thread_id": 42}]
+
+    general_message = {"message_id": 11, "date": 3, "chat": chat, "from": user, "text": "hello"}
+    await channel._on_message(telegram.Update.de_json({"update_id": 2, "message": general_message}, None), None)
+    await asyncio.sleep(0)
+    assert bot.chat_actions[-1] == {"chat_id": 123, "action": "typing"}
+
+    query = SimpleNamespace(
+        id="cb_1",
+        data="Yes",
+        answer=AsyncMock(),
+        message=telegram.Message.de_json(
+            {"message_id": 12, "message_thread_id": 42, "date": 4, "chat": chat, "text": "Proceed?"}, None
+        ),
+    )
+    await channel._on_callback_query(SimpleNamespace(callback_query=query, effective_user=alice), None)
+    await asyncio.sleep(0)
+    assert bot.chat_actions[-1] == {"chat_id": 123, "action": "typing", "message_thread_id": 42}
+
+    channel._stop_typing("123")
+    await asyncio.sleep(0)
 
 
 @pytest.mark.asyncio
@@ -2187,7 +2224,7 @@ async def test_on_message_reply_to_media_attachments_and_fallback(
             handled.append(kwargs)
 
         channel._handle_message = capture_handle
-        channel._start_typing = lambda _chat_id: None
+        channel._start_typing = lambda _chat_id, _thread_id=None: None
 
         update = _make_telegram_update(
             text="what is the image?", reply_to_message=_photo_reply("reply_photo_fid")
@@ -2207,7 +2244,7 @@ async def test_on_message_reply_to_media_attachments_and_fallback(
         handled.append(kwargs)
 
     channel._handle_message = capture_fallback
-    channel._start_typing = lambda _chat_id: None
+    channel._start_typing = lambda _chat_id, _thread_id=None: None
     update = _make_telegram_update(text="what is this?", reply_to_message=_photo_reply("x"))
     await channel._on_message(update, None)
     assert len(handled) == 1
@@ -2233,7 +2270,7 @@ async def test_on_message_reply_to_media_attachments_and_fallback(
             handled.append(kwargs)
 
         channel._handle_message = capture_captioned
-        channel._start_typing = lambda _chat_id: None
+        channel._start_typing = lambda _chat_id, _thread_id=None: None
         update = _make_telegram_update(
             text="what breed is this?",
             reply_to_message=_photo_reply("cat_fid", caption="A cute cat"),
@@ -2501,7 +2538,7 @@ async def test_unauthorized_private_user_pairing_across_entry_points(monkeypatch
 
     channel = _make_channel(allow_from=["999"], group_policy="open")
     started_typing: list[str] = []
-    channel._start_typing = lambda chat_id: started_typing.append(chat_id)
+    channel._start_typing = lambda chat_id, _thread_id=None: started_typing.append(chat_id)
     channel._add_reaction = AsyncMock(return_value=None)
     channel._download_message_media = AsyncMock(return_value=([], []))
     await channel._on_message(_make_telegram_update(text="hello", chat_type="private"), None)
@@ -2716,7 +2753,7 @@ async def test_callback_query_authorization_and_inaccessible_message() -> None:
 
     channel = _make_channel(ready=False, inline_keyboards=True, language="ja")
     channel._handle_message = AsyncMock()
-    channel._start_typing = lambda _chat_id: None
+    channel._start_typing = lambda _chat_id, _thread_id=None: None
     inaccessible_query = SimpleNamespace(
         id="cb_inaccessible",
         data="/goal",
