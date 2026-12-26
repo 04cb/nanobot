@@ -52,6 +52,10 @@ def _fake_resolve_v6(host: str, results: list[str]):
     return _resolver
 
 
+def _dns_unavailable(hostname, port, family=0, type_=0):
+    raise socket.gaierror(f"cannot resolve {hostname}")
+
+
 def test_is_loopback_host_classification() -> None:
     for host in ("localhost", "LOCALHOST.", "127.0.0.1", "127.0.0.2", "::1", "[::1]"):
         assert is_loopback_host(host), f"Expected loopback: {host}"
@@ -340,6 +344,25 @@ def test_env_proxy_helpers_and_contains_internal_url(monkeypatch) -> None:
         assert not contains_internal_url("curl https://example.com/api/data")
 
     assert not contains_internal_url("echo hello && ls -la")
+
+
+def test_contains_internal_url_delegates_proxied_hosts_to_the_proxy(monkeypatch) -> None:
+    command = "curl https://api.github.com/repos/HKUDS/nanobot"
+
+    with patch("nanobot.security.network.socket.getaddrinfo", _dns_unavailable):
+        assert contains_internal_url(command)
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:8080")
+    monkeypatch.setenv("NO_PROXY", "no-proxy.example")
+    with patch("nanobot.security.network.socket.getaddrinfo", _dns_unavailable):
+        assert not contains_internal_url(command)
+        assert contains_internal_url("curl http://api.github.com/repos/HKUDS/nanobot")
+        assert contains_internal_url("curl https://no-proxy.example/data")
+        assert contains_internal_url("curl https://localhost/secret")
+        assert contains_internal_url("curl https://169.254.169.254/latest/meta-data/")
+
+    with patch("nanobot.security.network.socket.getaddrinfo", _fake_resolve("api.github.com", ["10.0.0.5"])):
+        assert contains_internal_url(command)
 
 
 def test_ssrf_whitelist_cgnat_behavior() -> None:

@@ -7,6 +7,7 @@ import shlex
 import socket
 import sys
 from unittest.mock import patch
+from urllib.request import getproxies_environment
 
 import pytest
 
@@ -16,6 +17,17 @@ from nanobot.security.workspace_access import (
     bind_workspace_scope,
     build_workspace_scope,
     reset_workspace_scope,
+)
+
+_PROXY_ENV_VARS = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
 )
 
 
@@ -52,6 +64,22 @@ async def test_exec_blocks_internal_urls_and_allows_public():
 
     with patch("nanobot.security.network.socket.getaddrinfo", _fake_resolve_public):
         assert tool._guard_command("curl https://example.com/api", "/tmp") is None
+
+
+def test_exec_allows_urls_routed_through_environment_proxies(monkeypatch):
+    tool = ExecTool(restrict_to_workspace=True)
+    url = "https://api.github.com/repos/HKUDS/nanobot"
+    monkeypatch.setattr("nanobot.security.network.getproxies", getproxies_environment)
+    for name in _PROXY_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+    with patch("nanobot.security.network.socket.getaddrinfo", side_effect=socket.gaierror("local DNS unavailable")):
+        assert "internal/private" in tool._guard_command(f"curl {url}", "/tmp")
+
+        monkeypatch.setenv("HTTPS_PROXY", "http://mihomo:7890")
+        assert tool._guard_command(f"curl {url}", "/tmp") is None
+        metadata = tool._guard_command("curl http://169.254.169.254/latest/meta-data/", "/tmp")
+    assert "internal/private" in metadata
 
 
 def test_exec_workspace_scope_network_access(tmp_path):
